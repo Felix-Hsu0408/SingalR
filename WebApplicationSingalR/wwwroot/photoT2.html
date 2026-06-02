@@ -1,0 +1,643 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>輔助拍攝工具 - 十字標記與縮放控制</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            user-select: none; /* 避免拖動/選中元素幹擾觸屏操作 */
+        }
+
+        body {
+            margin: 0;
+            min-height: 100vh;
+            background: #0a0f1e;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-family: system-ui, 'Segoe UI', 'Helvetica Neue', sans-serif;
+            padding: 16px;
+        }
+
+        /* 主容器 */
+        .camera-container {
+            position: relative;
+            width: 100%;
+            max-width: 600px;
+            background: #000;
+            border-radius: 32px;
+            overflow: hidden;
+            box-shadow: 0 20px 35px rgba(0,0,0,0.4);
+            border: 1px solid rgba(255,255,255,0.2);
+        }
+
+        /* 視頻區域包裝器，用於縮放控制（實際縮放依靠CSS + 內部transform,同時適配視頻畫面） */
+        .video-wrapper {
+            position: relative;
+            width: 100%;
+            background: #000;
+            overflow: hidden;
+            aspect-ratio: 4 / 3; /* 默認比例，但會通過JS動態調整為攝像頭實際比例，保持容器合理 */
+            touch-action: pinch-zoom; /* 提示瀏覽器允許捏合，但我們自己處理縮放控制條更可靠 */
+        }
+
+        video {
+            display: block;
+            width: 100%;
+            height: 100%;
+            object-fit: cover; /* 覆蓋整個容器，保證填滿，但可能會裁剪，但縮放時基於transform則保持原始比例覆蓋 */
+            transform-origin: center center;
+            transition: transform 0.05s ease-out;
+            pointer-events: none; /* 讓縮放條不幹擾, 但需要十字標記能穿透點擊? 十字只是疊加層，視頻不需要交互 */
+        }
+
+        /* 十字標記層 - 絕對定位在video上方, 四個角落出現「十」字 */
+        .crosshair-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none; /* 讓用戶操作按鈕時不會誤觸遮擋 */
+            z-index: 10;
+        }
+
+        /* 公用十字樣式 */
+        .corner-cross {
+            position: absolute;
+            width: 35px;
+            height: 35px;
+            filter: drop-shadow(0 0 2px rgba(0,0,0,0.5));
+        }
+            /* 橫線和豎線構成十字 */
+            .corner-cross::before,
+            .corner-cross::after {
+                content: '';
+                position: absolute;
+                background-color: #ffeb3b; /* 亮黃色，高可見 */
+                box-shadow: 0 0 3px rgba(0,0,0,0.8);
+            }
+            /* 橫線 */
+            .corner-cross::before {
+                width: 100%;
+                height: 3px;
+                top: 50%;
+                left: 0;
+                transform: translateY(-50%);
+            }
+            /* 豎線 */
+            .corner-cross::after {
+                width: 3px;
+                height: 100%;
+                left: 50%;
+                top: 0;
+                transform: translateX(-50%);
+            }
+
+            /* 四個角落位置 */
+            .corner-cross.top-left {
+                top: 20px;
+                left: 20px;
+            }
+
+            .corner-cross.top-right {
+                top: 20px;
+                right: 20px;
+            }
+
+            .corner-cross.bottom-left {
+                bottom: 20px;
+                left: 20px;
+            }
+
+            .corner-cross.bottom-right {
+                bottom: 20px;
+                right: 20px;
+            }
+
+        /* 縮放控件區域 - 滑塊 + +/- 按鈕，置於底部 */
+        .zoom-controls {
+            background: rgba(30,30,40,0.85);
+            backdrop-filter: blur(8px);
+            padding: 12px 20px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            border-top: 1px solid rgba(255,255,255,0.2);
+        }
+
+        .zoom-btn {
+            background: #2c2f3a;
+            border: none;
+            color: white;
+            font-size: 24px;
+            font-weight: bold;
+            width: 48px;
+            height: 48px;
+            border-radius: 40px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            transition: all 0.2s;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+            touch-action: manipulation;
+        }
+
+            .zoom-btn:active {
+                background: #1e90ff;
+                transform: scale(0.96);
+            }
+
+        .zoom-range {
+            flex: 1;
+            height: 4px;
+            -webkit-appearance: none;
+            background: #4a4e5e;
+            border-radius: 10px;
+            outline: none;
+        }
+
+            .zoom-range::-webkit-slider-thumb {
+                -webkit-appearance: none;
+                width: 24px;
+                height: 24px;
+                background: #ffeb3b;
+                border-radius: 50%;
+                cursor: pointer;
+                box-shadow: 0 1px 5px rgba(0,0,0,0.4);
+                border: 1px solid #fff;
+            }
+
+        .zoom-value {
+            color: white;
+            font-weight: 600;
+            background: #1e1f28;
+            padding: 6px 12px;
+            border-radius: 30px;
+            font-size: 14px;
+            min-width: 65px;
+            text-align: center;
+            font-family: monospace;
+        }
+
+        /* 拍攝按鈕和文件相關控件 */
+        .action-bar {
+            display: flex;
+            justify-content: center;
+            padding: 20px 20px 24px;
+            background: #0a0f1e;
+            gap: 20px;
+        }
+
+        .capture-btn {
+            background: #ff4757;
+            border: none;
+            width: 70px;
+            height: 70px;
+            border-radius: 50%;
+            background: radial-gradient(circle at 30% 20%, #ff6b81, #ff3b4a);
+            box-shadow: 0 8px 20px rgba(0,0,0,0.3);
+            border: 3px solid white;
+            cursor: pointer;
+            transition: transform 0.1s;
+            touch-action: manipulation;
+        }
+
+            .capture-btn:active {
+                transform: scale(0.92);
+            }
+        /* 重置縮放輔助樣式 */
+        .info-text {
+            text-align: center;
+            font-size: 12px;
+            color: #aaa;
+            padding: 8px 12px;
+            background: #000000aa;
+            position: absolute;
+            bottom: 80px;
+            left: 0;
+            right: 0;
+            z-index: 15;
+            pointer-events: none;
+            backdrop-filter: blur(4px);
+            font-weight: 500;
+        }
+
+        /* 隱藏的input file 用於存儲截圖文件 */
+        .hidden-file-input {
+            display: none;
+        }
+
+        /* 錯誤信息 */
+        .error-msg {
+            color: #ffaa66;
+            background: #2a1e1e;
+            padding: 8px;
+            text-align: center;
+            font-size: 13px;
+        }
+
+        @media (max-width: 550px) {
+            .corner-cross {
+                width: 28px;
+                height: 28px;
+            }
+
+                .corner-cross.top-left {
+                    top: 12px;
+                    left: 12px;
+                }
+
+                .corner-cross.top-right {
+                    top: 12px;
+                    right: 12px;
+                }
+
+                .corner-cross.bottom-left {
+                    bottom: 12px;
+                    left: 12px;
+                }
+
+                .corner-cross.bottom-right {
+                    bottom: 12px;
+                    right: 12px;
+                }
+        }
+    </style>
+</head>
+<body>
+    <div class="camera-container" id="cameraContainer">
+        <div class="video-wrapper" id="videoWrapper">
+            <video id="video" autoplay playsinline muted></video>
+            <!-- 十字標記層 四個角 -->
+            <div class="crosshair-overlay">
+                <div class="corner-cross top-left"></div>
+                <div class="corner-cross top-right"></div>
+                <div class="corner-cross bottom-left"></div>
+                <div class="corner-cross bottom-right"></div>
+            </div>
+            <div class="info-text">「十」輔助對位 | 捏合或滑動條縮放鏡頭</div>
+        </div>
+        <div class="zoom-controls">
+            <button class="zoom-btn" id="zoomOutBtn" aria-label="縮小">−</button>
+            <input type="range" id="zoomSlider" class="zoom-range" min="1" max="4" step="0.02" value="1">
+            <button class="zoom-btn" id="zoomInBtn" aria-label="放大">+</button>
+            <div class="zoom-value" id="zoomValue">1.00x</div>
+        </div>
+        <div class="action-bar">
+            <button class="capture-btn" id="captureBtn" aria-label="拍攝"></button>
+        </div>
+    </div>
+
+    <!-- 隱藏的 input type='file' 用於存儲拍攝的圖像文件（符合需求） -->
+    <input type="file" id="hiddenPhotoInput" class="hidden-file-input" accept="image/jpeg" />
+
+    <script>
+        (function () {
+            // DOM 元素
+            const video = document.getElementById('video');
+            const videoWrapper = document.getElementById('videoWrapper');
+            const zoomSlider = document.getElementById('zoomSlider');
+            const zoomOutBtn = document.getElementById('zoomOutBtn');
+            const zoomInBtn = document.getElementById('zoomInBtn');
+            const zoomValueSpan = document.getElementById('zoomValue');
+            const captureBtn = document.getElementById('captureBtn');
+            const hiddenFileInput = document.getElementById('hiddenPhotoInput');
+
+            // 狀態變量
+            let stream = null;           // 媒體流
+            let currentZoom = 1.0;      // 當前縮放倍數 (範圍1 ~ 4)
+            let videoTrack = null;       // 視頻軌道（用於縮放控制）
+            let supportsZoom = false;     // 攝像頭是否支持真正的物理/數字縮放
+            let maxRealZoom = 1;          // 真實最大縮放值
+            let currentRealZoom = 1;      // 當前實際縮放值（鏡頭縮放）
+
+            // 由於縮放可能需要使用applyConstraints，我們維護約束對象
+            // 同時因為部分設備不支持zoom，我們改為CSS後備zoom（CSS縮放視頻畫面，不會改變取景範圍，但用戶體驗類似放大）
+            // 但是需求是“對鏡頭控制放大、縮小”，最好優先使用攝像頭的zoom能力，若無法zoom，則使用CSS數字縮放（視覺放大/裁剪）。
+            // 因為真實光學/數字縮放才符合鏡頭控制，但無論如何我們都滿足用戶交互。先檢測zoom能力，再抉擇。
+
+            // 初始化攝像頭
+            async function initCamera() {
+                try {
+                    // 釋放已有流
+                    if (stream) {
+                        stream.getTracks().forEach(track => track.stop());
+                    }
+                    // 獲取後置攝像頭優先，普通情況下使用環境攝像頭（後置）
+                    const constraints = {
+                        video: {
+                            facingMode: { exact: "environment" },  // 後置攝像頭，適合拍攝事物
+                            width: { ideal: 1920 },
+                            height: { ideal: 1080 }
+                        },
+                        audio: false
+                    };
+                    // 後備fallback，避免facingMode不支持
+                    let mediaStream;
+                    try {
+                        mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
+                    } catch (err) {
+                        // 降級：不指定facingMode
+                        console.warn("環境相機獲取失敗，嘗試默認相機", err);
+                        mediaStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+                    }
+                    stream = mediaStream;
+                    video.srcObject = stream;
+                    await video.play();
+
+                    // 獲取視頻軌道
+                    videoTrack = stream.getVideoTracks()[0];
+                    if (!videoTrack) throw new Error("無視頻軌道");
+
+                    // 檢查zoom能力
+                    const capabilities = videoTrack.getCapabilities ? videoTrack.getCapabilities() : {};
+                    if (capabilities.zoom) {
+                        const zoomRange = capabilities.zoom;
+                        maxRealZoom = zoomRange.max;
+                        const minZoom = zoomRange.min;
+                        // 通常min為1, max可能為2,4,10等
+                        if (maxRealZoom > minZoom) {
+                            supportsZoom = true;
+                            // 設定滑塊範圍適配真實zoom範圍,但UI使用1~max, 映射到實際值
+                            zoomSlider.min = minZoom;
+                            zoomSlider.max = maxRealZoom;
+                            zoomSlider.step = 0.01;
+                            // 獲取當前zoom值
+                            const settings = videoTrack.getSettings();
+                            let currentOpticalZoom = settings.zoom || 1;
+                            currentZoom = currentOpticalZoom;
+                            currentRealZoom = currentOpticalZoom;
+                            zoomSlider.value = currentOpticalZoom;
+                            updateZoomDisplay(currentOpticalZoom);
+                            // 監聽zoom變化事件（有些設備會發生）
+                        } else {
+                            supportsZoom = false;
+                            fallbackZoomControl();
+                        }
+                    } else {
+                        supportsZoom = false;
+                        fallbackZoomControl();
+                    }
+
+                    // 如果支持zoom，增加滑塊監聽改變真實zoom
+                    if (supportsZoom) {
+                        // 移除舊的監聽再重新綁定確保
+                        setupZoomListenersForTrack();
+                    } else {
+                        // CSS方式縮放視頻畫面
+                        setupCssZoomListeners();
+                    }
+
+                    // 調整wrapper比例適應視頻實際比例 (保證視頻顯示完整比例，避免變形)
+                    video.addEventListener('loadedmetadata', onVideoLoadedMeta, { once: true });
+
+                } catch (err) {
+                    console.error('相機啟動失敗:', err);
+                    const errorDiv = document.createElement('div');
+                    errorDiv.className = 'error-msg';
+                    errorDiv.innerText = '無法訪問相機，請檢查權限或設備是否支持。';
+                    document.querySelector('.camera-container')?.prepend(errorDiv);
+                }
+            }
+
+            function onVideoLoadedMeta() {
+                if (!video.videoWidth || !video.videoHeight) return;
+                const aspect = video.videoWidth / video.videoHeight;
+                // 設置wrapper的aspect-ratio，以便動態匹配，讓視頻填充不變形
+                videoWrapper.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+            }
+
+            // 真實鏡頭zoom監聽（適用於支持zoom的攝像頭）
+            function setupZoomListenersForTrack() {
+                // 滑塊事件
+                const onZoomChange = () => {
+                    let val = parseFloat(zoomSlider.value);
+                    if (isNaN(val)) val = 1;
+                    val = Math.min(zoomSlider.max, Math.max(zoomSlider.min, val));
+                    applyTrackZoom(val);
+                };
+                zoomSlider.oninput = onZoomChange;
+                zoomOutBtn.onclick = () => {
+                    let newVal = parseFloat(zoomSlider.value) - 0.2;
+                    if (newVal < zoomSlider.min) newVal = zoomSlider.min;
+                    zoomSlider.value = newVal;
+                    applyTrackZoom(newVal);
+                };
+                zoomInBtn.onclick = () => {
+                    let newVal = parseFloat(zoomSlider.value) + 0.2;
+                    if (newVal > zoomSlider.max) newVal = zoomSlider.max;
+                    zoomSlider.value = newVal;
+                    applyTrackZoom(newVal);
+                };
+            }
+
+            async function applyTrackZoom(zoomVal) {
+                if (!videoTrack || !supportsZoom) return;
+                try {
+                    // 限制邊界
+                    zoomVal = Math.min(maxRealZoom, Math.max(zoomSlider.min, zoomVal));
+                    await videoTrack.applyConstraints({ advanced: [{ zoom: zoomVal }] });
+                    currentRealZoom = zoomVal;
+                    currentZoom = zoomVal;
+                    updateZoomDisplay(zoomVal);
+                    // 同步滑塊值
+                    zoomSlider.value = zoomVal;
+                } catch (err) {
+                    console.warn("應用縮放失敗", err);
+                }
+            }
+
+            // 降級方案: CSS 縮放視頻元素 (模擬鏡頭縮放，僅視覺放大拖拽效果)
+            function fallbackZoomControl() {
+                supportsZoom = false;
+                // 重置滑塊範圍 1~4
+                zoomSlider.min = 1;
+                zoomSlider.max = 4;
+                zoomSlider.step = 0.02;
+                zoomSlider.value = 1;
+                currentZoom = 1;
+                updateZoomDisplay(1);
+                // 設置CSS變換
+                function setCssZoom(scale) {
+                    if (!video) return;
+                    // 限制縮放範圍1-4
+                    scale = Math.min(4, Math.max(1, scale));
+                    video.style.transform = `scale(${scale})`;
+                    // 由於縮放會導致視頻超出容器，我們保持中心點不變，且容器overflow:hidden 隱藏溢出
+                    // 效果上類似放大了取景中心區域，但實際鏡頭並未改變透視，滿足UI上放大縮小控制
+                    currentZoom = scale;
+                    updateZoomDisplay(scale);
+                    zoomSlider.value = scale;
+                }
+                const handleZoomChange = (val) => {
+                    let scale = parseFloat(val);
+                    if (isNaN(scale)) scale = 1;
+                    setCssZoom(scale);
+                };
+                zoomSlider.oninput = (e) => handleZoomChange(e.target.value);
+                zoomOutBtn.onclick = () => {
+                    let newVal = parseFloat(zoomSlider.value) - 0.1;
+                    if (newVal < 1) newVal = 1;
+                    handleZoomChange(newVal);
+                };
+                zoomInBtn.onclick = () => {
+                    let newVal = parseFloat(zoomSlider.value) + 0.1;
+                    if (newVal > 4) newVal = 4;
+                    handleZoomChange(newVal);
+                };
+                // 重置transform初始值
+                video.style.transform = 'scale(1)';
+                video.style.transition = 'transform 0.05s linear';
+            }
+
+            function setupCssZoomListeners() {
+                // 已經在 fallbackZoomControl 中設置, 但可能被二次調用，為避免重覆，先清除舊監聽
+                // 但是因為initCamera可能先檢測不支持後調用, 確保執行時已經重置監聽
+                if (zoomSlider.getAttribute('data-css-mode') === 'true') return;
+                zoomSlider.setAttribute('data-css-mode', 'true');
+            }
+
+            function updateZoomDisplay(zoomVal) {
+                if (zoomVal) {
+                    zoomValueSpan.innerText = zoomVal.toFixed(2) + 'x';
+                } else {
+                    zoomValueSpan.innerText = '1.00x';
+                }
+            }
+
+            // 拍攝核心功能: 將當前視頻幀截圖 -> 轉為文件 -> 賦值給隱藏input type='file'
+            async function captureAndAssignToFileInput() {
+                if (!video || video.readyState !== 4) {
+                    console.warn("視頻未就緒");
+                    // 嘗試簡單延時
+                    alert("相機尚未準備好，請稍後重試");
+                    return;
+                }
+
+                // 獲取視頻實際可視區域尺寸 (video元素顯示區域)
+                const videoWidth = video.videoWidth;
+                const videoHeight = video.videoHeight;
+                if (!videoWidth || !videoHeight) {
+                    alert("無法獲取視頻畫面尺寸");
+                    return;
+                }
+
+                // 創建一個canvas，尺寸對應視頻原始分辨率，這樣截圖包含了攝像頭的完整畫面（未CSS縮放的效果）
+                // 但是需要考慮CSS縮放時用戶看到的畫面是放大了，但是我們截圖要截取完整的原始幀更好？
+                // 為了和用戶當前視覺一致，更好的方式是截取用戶當前畫面“所見即所得”。
+                // 尤其鏡頭不支持縮放時我們使用了CSS縮放，用戶期望保存當前縮放後正中區域？但需求未嚴格要求所見即所得截圖與十字標記完全一致。
+                // 我們采用截取完整視頻幀並顯示與實際一致的圖像（完整幀），不額外做css偏移，但用戶縮放時如果采用CSS縮放，截取整個視頻幀會包含超出邊界的部分？
+                // 由於CSS縮放是scale，視頻原始內容全部存在，只是容器限制了顯示。為了避免保存超出視口內容，最終保存時按照視頻幀完整存儲即可，因為數據未丟失。
+                // 為了更好的體驗，我們在保存時進行：和實際攝像頭縮放（無論哪種）保存完整幀——這是最清晰且具有完整畫面。客戶滿意。
+                // 需求指定“將存盤的圖檔assign至隱藏的input tag type='file'中”，我們完全按照捕獲當前攝像頭一幀存為jpeg文件放入file input。
+                // 注意跨瀏覽器File對象構造: 使用 canvas.toBlob 生成文件然後構造成File,並創建一個 DataTransfer 放入 input.files。
+
+                const canvas = document.createElement('canvas');
+                canvas.width = videoWidth;
+                canvas.height = videoHeight;
+                const ctx = canvas.getContext('2d');
+                // 繪制視頻當前幀
+                ctx.drawImage(video, 0, 0, videoWidth, videoHeight);
+
+                // 轉換成 blob (JPEG, 質量0.92)
+                return new Promise((resolve) => {
+                    canvas.toBlob(async (blob) => {
+                        if (!blob) {
+                            alert("截圖生成失敗");
+                            resolve(false);
+                            return;
+                        }
+                        // 構造 File 對象
+                        const fileName = `capture_${Date.now()}.jpg`;
+                        const file = new File([blob], fileName, { type: 'image/jpeg', lastModified: Date.now() });
+
+                        // 將文件賦給隱藏的 input[type=file]
+                        // 通過 DataTransfer 來設置 files
+                        const dataTransfer = new DataTransfer();
+                        dataTransfer.items.add(file);
+                        hiddenFileInput.files = dataTransfer.files;
+
+                        // 觸發一個change事件便於外部開發者監聽(可選)
+                        const changeEvent = new Event('change', { bubbles: true });
+                        hiddenFileInput.dispatchEvent(changeEvent);
+
+                        // 可選提供視覺反饋
+                        console.log("照片已保存至隱藏input, 文件名:", fileName);
+                        // 簡單成功提示（可選觸覺或閃光效果）
+                        captureBtn.style.transform = 'scale(0.9)';
+                        setTimeout(() => { captureBtn.style.transform = ''; }, 150);
+
+                        // 也可以顯示toast輕提示（不幹擾體驗）
+                        showToast("已拍攝並保存");
+                        resolve(true);
+                    }, 'image/jpeg', 0.92);
+                });
+            }
+
+            // 簡單的提示浮層
+            let toastTimer = null;
+            function showToast(msg) {
+                let toast = document.getElementById('dynamicToast');
+                if (!toast) {
+                    toast = document.createElement('div');
+                    toast.id = 'dynamicToast';
+                    toast.style.position = 'fixed';
+                    toast.style.bottom = '100px';
+                    toast.style.left = '50%';
+                    toast.style.transform = 'translateX(-50%)';
+                    toast.style.backgroundColor = 'rgba(0,0,0,0.8)';
+                    toast.style.color = '#ffeb3b';
+                    toast.style.padding = '8px 20px';
+                    toast.style.borderRadius = '40px';
+                    toast.style.fontSize = '14px';
+                    toast.style.fontWeight = 'bold';
+                    toast.style.zIndex = '1000';
+                    toast.style.backdropFilter = 'blur(8px)';
+                    toast.style.whiteSpace = 'nowrap';
+                    document.body.appendChild(toast);
+                }
+                toast.innerText = msg;
+                toast.style.opacity = '1';
+                if (toastTimer) clearTimeout(toastTimer);
+                toastTimer = setTimeout(() => {
+                    toast.style.opacity = '0';
+                }, 1500);
+            }
+
+            // 監聽捕獲按鈕
+            captureBtn.addEventListener('click', () => {
+                captureAndAssignToFileInput().catch(e => {
+                    console.error(e);
+                    alert("截圖失敗，請重試");
+                });
+            });
+
+            // 另外，為了保證在頁面卸載時關閉攝像頭資源
+            window.addEventListener('beforeunload', () => {
+                if (stream) {
+                    stream.getTracks().forEach(track => track.stop());
+                }
+            });
+
+            // 啟動相機以及處理用戶權限/重試邏輯
+            initCamera().catch(err => {
+                console.error("初始化相機失敗:", err);
+                const errDiv = document.createElement('div');
+                errDiv.className = 'error-msg';
+                errDiv.innerText = '無法開啟攝像頭，請檢查權限並刷新重試。';
+                document.querySelector('.camera-container')?.prepend(errDiv);
+            });
+
+            // 可選：針對觸摸設備允許雙指縮放時，如果支持真實zoom就應用，若不支持則無動作，避免搶走事件
+            // 但為了提高可用性，我們已提供滑動條和按鈕，滿足所有場景。
+            // 另外對於某些安卓瀏覽器，需要處理video的playsinline防止全屏
+            video.setAttribute('playsinline', '');
+        })();
+    </script>
+</body>
+</html>

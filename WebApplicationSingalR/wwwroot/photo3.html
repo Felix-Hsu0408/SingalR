@@ -1,0 +1,230 @@
+﻿<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="utf-8" />
+    <title>拍照（角落輔助十字）</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <style>
+        body {
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans TC";
+            padding: 12px;
+        }
+
+        #container {
+            position: relative;
+            width: 320px;
+            max-width: 100%;
+        }
+
+        video, canvas {
+            display: block;
+            width: 100%;
+            height: auto;
+            background: #000;
+            border: 1px solid #ddd;
+        }
+
+        #overlay {
+            position: absolute;
+            left: 0;
+            top: 0;
+            pointer-events: none;
+        }
+
+        .controls {
+            margin-top: 8px;
+            display: flex;
+            gap: 8px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+
+        .status {
+            margin-top: 8px;
+            color: #333;
+            min-height: 20px;
+        }
+    </style>
+</head>
+<body>
+    <h2>拍照（角落輔助十字）</h2>
+
+    <div id="container">
+        <video id="video" autoplay playsinline muted></video>
+        <canvas id="overlay"></canvas>
+    </div>
+
+    <div class="controls">
+        <button id="startBtn">啟動相機</button>
+        <button id="stopBtn" disabled>停止</button>
+        <button id="takeBtn" disabled>拍照</button>
+        <label><input id="showGuides" type="checkbox" checked /> 顯示輔助十字</label>
+        <label><input id="includeGuides" type="checkbox" /> 拍照時包含輔助十字</label>
+    </div>
+
+    <div class="status" id="status">請按「啟動相機」。</div>
+
+    <h3>拍攝結果（預覽）</h3>
+    <canvas id="photoPreview" width="320" height="240"></canvas>
+
+    <script>
+        (function () {
+            const video = document.getElementById('video');
+            const overlay = document.getElementById('overlay');
+            const overlayCtx = overlay.getContext('2d');
+            const preview = document.getElementById('photoPreview');
+            const startBtn = document.getElementById('startBtn');
+            const stopBtn = document.getElementById('stopBtn');
+            const takeBtn = document.getElementById('takeBtn');
+            const statusEl = document.getElementById('status');
+            const showGuidesChk = document.getElementById('showGuides');
+            const includeGuidesChk = document.getElementById('includeGuides');
+
+            let stream = null;
+            let rafId = null;
+
+            function setStatus(text, ok = true) {
+                statusEl.textContent = text;
+                statusEl.style.color = ok ? '#2a7' : '#a33';
+            }
+
+            function ensureSecureContext() {
+                if (!window.isSecureContext && location.hostname !== 'localhost') {
+                    setStatus('相機需在 HTTPS 或 localhost 下使用。', false);
+                    return false;
+                }
+                return true;
+            }
+
+            async function startCamera() {
+                if (!ensureSecureContext()) return;
+                try {
+                    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+                    video.srcObject = stream;
+                    await new Promise(r => video.onloadedmetadata = r);
+
+                    // set overlay size to match rendered video pixel size
+                    overlay.width = video.videoWidth || video.clientWidth;
+                    overlay.height = video.videoHeight || video.clientHeight;
+                    preview.width = video.videoWidth || 320;
+                    preview.height = video.videoHeight || 240;
+
+                    startBtn.disabled = true;
+                    stopBtn.disabled = false;
+                    takeBtn.disabled = false;
+                    setStatus('相機已啟動。', true);
+
+                    if (showGuidesChk.checked) startGuidesLoop();
+                } catch (err) {
+                    console.error(err);
+                    setStatus('啟動相機失敗: ' + (err.message || err.name), false);
+                }
+            }
+
+            function stopCamera() {
+                stopGuidesLoop();
+                if (stream) {
+                    stream.getTracks().forEach(t => t.stop());
+                    stream = null;
+                }
+                video.srcObject = null;
+                startBtn.disabled = false;
+                stopBtn.disabled = true;
+                takeBtn.disabled = true;
+                setStatus('相機已停止。', true);
+                overlayCtx.clearRect(0, 0, overlay.width, overlay.height);
+            }
+
+            function drawCornerGuides(ctx, opts = {}) {
+                const w = ctx.canvas.width, h = ctx.canvas.height;
+                const margin = opts.margin ?? Math.round(Math.min(w, h) * 0.06);
+                const size = opts.size ?? Math.round(Math.min(w, h) * 0.06);
+                const thickness = opts.thickness ?? 3;
+                const color = opts.color ?? 'rgba(255,255,0,0.95)';
+
+                ctx.clearRect(0, 0, w, h);
+                ctx.save();
+                ctx.lineWidth = thickness;
+                ctx.strokeStyle = color;
+                ctx.lineCap = 'round';
+
+                const drawPlus = (cx, cy) => {
+                    ctx.beginPath(); ctx.moveTo(cx - size, cy); ctx.lineTo(cx + size, cy); ctx.stroke();
+                    ctx.beginPath(); ctx.moveTo(cx, cy - size); ctx.lineTo(cx, cy + size); ctx.stroke();
+                };
+
+                drawPlus(margin + size, margin + size); // top-left
+                drawPlus(w - margin - size, margin + size); // top-right
+                drawPlus(margin + size, h - margin - size); // bottom-left
+                drawPlus(w - margin - size, h - margin - size); // bottom-right
+
+                ctx.restore();
+            }
+
+            function guidesLoop() {
+                // only draw if checked and video has dimension
+                if (showGuidesChk.checked && video.videoWidth) {
+                    // ensure overlay size matches video rendering size
+                    if (overlay.width !== video.videoWidth || overlay.height !== video.videoHeight) {
+                        overlay.width = video.videoWidth; overlay.height = video.videoHeight;
+                    }
+                    drawCornerGuides(overlayCtx);
+                } else {
+                    overlayCtx.clearRect(0, 0, overlay.width, overlay.height);
+                }
+                rafId = requestAnimationFrame(guidesLoop);
+            }
+
+            function startGuidesLoop() {
+                if (!rafId) rafId = requestAnimationFrame(guidesLoop);
+            }
+            function stopGuidesLoop() {
+                if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+                overlayCtx.clearRect(0, 0, overlay.width, overlay.height);
+            }
+
+            async function takePhoto() {
+                try {
+                    // draw guides briefly if needed
+                    if (showGuidesChk.checked) {
+                        drawCornerGuides(overlayCtx);
+                    }
+                    // small delay to ensure guides are visible before capture
+                    await new Promise(r => setTimeout(r, 180));
+
+                    const w = preview.width, h = preview.height;
+                    const ctx = preview.getContext('2d');
+                    ctx.clearRect(0, 0, w, h);
+                    ctx.drawImage(video, 0, 0, w, h);
+
+                    if (includeGuidesChk.checked) {
+                        // composite overlay guides into preview
+                        // scale overlay to preview if sizes differ
+                        ctx.drawImage(overlay, 0, 0, overlay.width, overlay.height, 0, 0, w, h);
+                    }
+
+                    setStatus('拍照完成。', true);
+
+                    // optional: clear overlay after short delay (keeps user feedback)
+                    if (!showGuidesChk.checked) overlayCtx.clearRect(0, 0, overlay.width, overlay.height);
+                } catch (err) {
+                    console.error(err);
+                    setStatus('拍照失敗: ' + (err.message || err.name), false);
+                }
+            }
+
+            // events
+            startBtn.addEventListener('click', startCamera);
+            stopBtn.addEventListener('click', stopCamera);
+            takeBtn.addEventListener('click', takePhoto);
+
+            showGuidesChk.addEventListener('change', () => {
+                if (showGuidesChk.checked) startGuidesLoop(); else stopGuidesLoop();
+            });
+
+            // cleanup
+            window.addEventListener('beforeunload', () => { stopCamera(); });
+        })();
+    </script>
+</body>
+</html>

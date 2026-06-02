@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="big-5" />
+    <title>SignalR Demo</title>
+</head>
+<body>
+    <input type="hidden" id="userID" value="" />
+    <input id="userInput" placeholder="姓名" />：
+    <input id="messageInput" placeholder="訊息" />
+    <input id="target" placeholder="對象" />
+    <button onclick="send()">送出</button>
+
+    <ul id="messagesList"></ul>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/7.0.5/signalr.min.js"></script>
+
+    <script src="js/ChartJS.js"></script>
+    <script>
+        //const connection = new signalR.HubConnectionBuilder()
+        //    .withUrl("/chatHub")
+        //    .build();
+
+        //connection.on("ReceiveMessage", (user, message) => {
+        //    const li = document.createElement("li");
+        //    li.textContent = user + ": " + message;
+        //    document.getElementById("messagesList").appendChild(li);
+        //});
+
+        //connection.start();
+
+        //function send() {
+        //    const user = document.getElementById("userInput").value;
+        //    const msg = document.getElementById("messageInput").value;
+        //    var Obj =
+        //    {
+        //        act: 'Msg',
+        //        to: 'All',
+        //        content: msg
+        //    };
+        //    var sendmsg = JSON.stringify(Obj);
+        //    connection.invoke("SendMessage", user, sendmsg);
+        //}
+    </script>
+
+</body>

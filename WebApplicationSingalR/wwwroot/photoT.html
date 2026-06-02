@@ -1,0 +1,511 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>相機輔助拍攝 - 十字標記對位</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            user-select: none; /* 避免移動端長按菜單 */
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        body {
+            background: #000;
+            overflow: hidden;
+            font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            position: fixed;
+            width: 100%;
+            height: 100%;
+        }
+
+        /* 相機容器 - 全屏且相對定位，用於放置十字標記層 */
+        .camera-container {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #000;
+        }
+
+        /* video 元素 - 全屏顯示，保持比例，通常 object-fit cover 填滿屏幕，但為了準確取景，使用 cover 避免黑邊 */
+        #video {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            /* 保證攝像頭畫面填滿屏幕，同時保持原始比例 */
+            transform: scaleX(1); /* 前置攝像頭可能需要鏡像，但依靠CSS後面做效果? 保持真實，但十字標記層不受影響，用戶一般無所謂鏡像問題 */
+        }
+
+        /* 十字標記層 - 覆蓋在視頻上方，不幹擾點擊(pointer-events:none) */
+        .crosshair-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none; /* 讓標記不幹擾觸摸 camera 控制，用戶仍可點擊對焦等 (原生video觸摸事件) */
+            z-index: 10;
+        }
+
+        /* 公用十字樣式: 兩個長方形組成十字 (橫+豎) 或者用偽類/before/after，更方便控制大小顏色 */
+        /* 為了更明顯的“十”字標記，每個角一個獨立的十字：尺寸適中，顏色白底帶黑邊/或半透白+紅? 但經典白色加陰影即可 */
+        .corner-cross {
+            position: absolute;
+            width: 30px;
+            height: 30px;
+            /* 十字通過內部的 ::before 和 ::after 繪制，為了精確對準角點位置，每個角放置一個相對定位容器 */
+        }
+
+            /* 繪制十字的通用樣式 (水平條和垂直條) */
+            .corner-cross::before,
+            .corner-cross::after {
+                content: '';
+                position: absolute;
+                background-color: rgba(255, 255, 255, 0.9);
+                box-shadow: 0 0 2px rgba(0,0,0,0.5);
+                border-radius: 2px;
+            }
+
+            /* 水平條 */
+            .corner-cross::before {
+                width: 28px;
+                height: 3px;
+                top: 50%;
+                left: 50%;
+                transform: translate(-50%, -50%);
+            }
+
+            /* 垂直條 */
+            .corner-cross::after {
+                width: 3px;
+                height: 28px;
+                top: 50%;
+                left: 50%;
+                transform: translate(-50%, -50%);
+            }
+
+            /* 針對不同角的位置偏移: 四個角分別位於距離邊緣一定距離處 */
+            /* 左上角 */
+            .corner-cross.top-left {
+                top: 20px;
+                left: 20px;
+            }
+
+            /* 右上角 */
+            .corner-cross.top-right {
+                top: 20px;
+                right: 20px;
+                left: auto;
+            }
+
+            /* 左下角 */
+            .corner-cross.bottom-left {
+                bottom: 20px;
+                left: 20px;
+                top: auto;
+            }
+
+            /* 右下角 */
+            .corner-cross.bottom-right {
+                bottom: 20px;
+                right: 20px;
+                top: auto;
+                left: auto;
+            }
+
+            /* 為了增加視覺效果，可在十字外圍加一個圓形淡圈？或者不需要 */
+            /* 為了讓標記在明亮背景下也可見，增加黑色投影 */
+            .corner-cross::before,
+            .corner-cross::after {
+                box-shadow: 0 0 0 1px rgba(0,0,0,0.3), 0 0 0 2px rgba(255,255,255,0.3);
+            }
+
+        /* 可選附加: 中央輔助點? 題目僅要求四角出現十字標記輔助對位, 不需要中心, 但也可以加不影響。不畫蛇添足，嚴格四角。 */
+        /* 但可以根據喜好，額外加屏幕比例參考線？不需。保持幹凈 */
+
+        /* 底部工具欄包含切換攝像頭或拍照按鈕, 增強體驗 */
+        .control-bar {
+            position: absolute;
+            bottom: 30px;
+            left: 0;
+            right: 0;
+            display: flex;
+            justify-content: center;
+            gap: 25px;
+            z-index: 20;
+            background: rgba(0,0,0,0.5);
+            backdrop-filter: blur(10px);
+            padding: 12px 24px;
+            border-radius: 50px;
+            width: fit-content;
+            margin: 0 auto;
+            bottom: 35px;
+            pointer-events: auto; /* 允許點擊按鈕 */
+        }
+
+        button {
+            background: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 40px;
+            font-size: 16px;
+            font-weight: 600;
+            color: #1c1c1e;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+            font-family: inherit;
+        }
+
+            button:active {
+                transform: scale(0.96);
+                background: #f0f0f0;
+            }
+
+        .capture-btn {
+            background-color: #ffffff;
+            color: #000;
+            padding: 12px 28px;
+            font-size: 18px;
+            border-radius: 50px;
+            font-weight: bold;
+        }
+
+        .switch-btn {
+            background-color: rgba(0,0,0,0.7);
+            color: white;
+            backdrop-filter: blur(4px);
+        }
+
+        /* 錯誤提示 */
+        .error-message {
+            position: absolute;
+            bottom: 30%;
+            left: 20px;
+            right: 20px;
+            background: rgba(0,0,0,0.8);
+            color: #ff9f9f;
+            padding: 16px;
+            border-radius: 20px;
+            text-align: center;
+            z-index: 30;
+            font-size: 14px;
+            backdrop-filter: blur(10px);
+            pointer-events: none;
+            font-family: monospace;
+        }
+
+        /* 確保視頻加載後背景不露白 */
+        @media (orientation: portrait) {
+            /* 保持全屏 */
+        }
+
+        @media (orientation: landscape) {
+            /* 同樣全屏 */
+        }
+    </style>
+</head>
+<body>
+    <div class="camera-container">
+        <video id="video" autoplay playsinline muted></video>
+        <input type="file" id="file" style="display:none;"/>
+        <div class="crosshair-overlay">
+            <div class="corner-cross top-left"></div>
+            <div class="corner-cross top-right"></div>
+            <div class="corner-cross bottom-left"></div>
+            <div class="corner-cross bottom-right"></div>
+        </div>
+        <div class="control-bar">
+            <button class="switch-btn" id="switchCameraBtn">翻轉鏡頭</button>
+            <button class="capture-btn" id="captureBtn">拍攝</button>
+        </div>
+        <div id="errorMsg" class="error-message" style="display: none;"></div>
+    </div>
+
+    <script>
+        (function () {
+            // 獲取元素
+            const video = document.getElementById('video');
+            const switchBtn = document.getElementById('switchCameraBtn');
+            const captureBtn = document.getElementById('captureBtn');
+            const errorDiv = document.getElementById('errorMsg');
+
+            // 攝像頭狀態
+            let currentStream = null;
+            let currentFacingMode = 'environment';  // 默認後置攝像頭 (環境)
+            let isCameraActive = false;
+
+            // 輔助顯示錯誤，並自動隱藏幾秒後消失（如果重新啟動則清除）
+            let errorTimeout = null;
+            function showError(msg, duration = 3000) {
+                if (errorTimeout) clearTimeout(errorTimeout);
+                errorDiv.textContent = msg;
+                errorDiv.style.display = 'block';
+                errorTimeout = setTimeout(() => {
+                    if (errorDiv) errorDiv.style.display = 'none';
+                }, duration);
+            }
+
+            // 停止所有軌道
+            function stopStreamTracks(stream) {
+                if (stream) {
+                    stream.getTracks().forEach(track => {
+                        if (track.readyState === 'live' && track.enabled) {
+                            track.stop();
+                        }
+                    });
+                }
+            }
+
+            // 啟動攝像頭：根據 facingMode 初始化
+            async function initCamera(facingMode) {
+                // 如果有舊stream，先停止
+                if (currentStream) {
+                    stopStreamTracks(currentStream);
+                    currentStream = null;
+                }
+                // 重置video 的 srcObject
+                if (video.srcObject) {
+                    video.srcObject = null;
+                }
+
+                const constraints = {
+                    video: {
+                        facingMode: { exact: facingMode },
+                        width: { ideal: window.innerWidth },
+                        height: { ideal: window.innerHeight },
+                        aspectRatio: { ideal: window.innerWidth / window.innerHeight }
+                    }
+                };
+
+                // 降級: 因為某些舊設備或瀏覽器不支持 exact, 采用普通方式並優先選擇指定朝向
+                // 為了兼容，如果 exact 報錯，再嘗試使用user/environment不帶exact的方式。
+                try {
+                    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+                    applyStream(stream, facingMode);
+                } catch (err) {
+                    console.warn('exact facingMode failed, fallback to ideal:', err);
+                    // 降級方案: 不使用 exact，直接指定 facingMode 作為理想值
+                    const fallbackConstraints = {
+                        video: {
+                            facingMode: facingMode, // 不要求 exact，允許瀏覽器選擇近似
+                            width: { ideal: window.innerWidth },
+                            height: { ideal: window.innerHeight }
+                        }
+                    };
+                    try {
+                        const stream = await navigator.mediaDevices.getUserMedia(fallbackConstraints);
+                        applyStream(stream, facingMode);
+                    } catch (fallbackErr) {
+                        console.error('Fallback also failed:', fallbackErr);
+                        showError('無法開啟攝像頭，請檢查權限或設備是否支持', 5000);
+                        isCameraActive = false;
+                    }
+                }
+            }
+
+            function applyStream(stream, facingMode) {
+                currentStream = stream;
+                video.srcObject = stream;
+                video.onloadedmetadata = () => {
+                    video.play().catch(e => console.warn('play error', e));
+                    isCameraActive = true;
+                    // 消除錯誤信息如果之前有並成功啟動
+                    if (errorDiv.style.display !== 'none') {
+                        errorDiv.style.display = 'none';
+                        if (errorTimeout) clearTimeout(errorTimeout);
+                    }
+                };
+                video.onerror = (err) => {
+                    console.error('video element error', err);
+                    showError('視頻播放異常，請刷新頁面重試', 4000);
+                };
+                // 記錄當前使用的 facingMode
+                currentFacingMode = facingMode;
+            }
+
+            // 切換攝像頭: 在前置和後置之間切換
+            async function switchCamera() {
+                if (!isCameraActive && currentStream === null) {
+                    // 如果當前未激活可能還沒初始化，先初始化默認後置
+                    await initCamera('environment');
+                    return;
+                }
+                const newMode = (currentFacingMode === 'environment') ? 'user' : 'environment';
+                // 切換前停掉當前流，重新初始化
+                await initCamera(newMode);
+            }
+
+            // 拍照功能: 利用 canvas 將 video 當前幀捕獲下來，並保存為圖片或觸發下載/新窗口預覽
+            // 且可以保持畫面比例，為了獲得精確取景範圍，直接使用 video 當前顯示區域繪制 (Canvas尺寸與video可視區域同步)
+            // 由於 video 是 object-fit cover，canvas 需要同步截取可見區域，但為了用戶得到所見即所得的照片，
+            // 通常我們捕獲 video 的實際輸出幀尺寸（根據 video 原始分辨率）。但為了簡單可靠，直接從 video 元素繪制，
+            // 要考慮到video元素實際尺寸與顯示比例，我們使用canvas的繪圖方法 drawImage(video, 0, 0, canvas.width, canvas.height)
+            // 清晰度最佳方案: 獲取video視頻軌的真實分辨率，生成對應尺寸圖片。但為了用戶體驗快速，可以直接截取當前video幀。
+            // 為了提高拍照準確性，用canvas畫與video實際像素一致比例 (檢測 video.videoWidth/videoHeight)
+            function capturePhoto() {
+                if (!isCameraActive || !currentStream || !video.videoWidth || video.readyState !== 4) {
+                    showError('相機未就緒，請稍後再試', 1500);
+                    return;
+                }
+
+                // 獲取視頻原始尺寸 (攝像頭實際輸出分辨率)
+                const videoWidth = video.videoWidth;
+                const videoHeight = video.videoHeight;
+                if (videoWidth === 0 || videoHeight === 0) {
+                    showError('獲取視頻尺寸失敗，無法拍攝', 1000);
+                    return;
+                }
+
+                // 創建 canvas 元素，設置成視頻原始分辨率，以獲得高質量圖片
+                const canvas = document.createElement('canvas');
+                canvas.width = videoWidth;
+                canvas.height = videoHeight;
+                const ctx = canvas.getContext('2d');
+
+                // 由於 video 元素應用了 object-fit: cover，可能裁切，但我們繪制的邏輯是從視頻元素的實際內容繪制原始幀。
+                // 注意 video 元素顯示可能經過縮放/裁剪，但 drawImage 如果直接傳入 video 且 canvas 尺寸設為 videoWidth/videoHeight，
+                // 則會自動將整個原始視頻幀繪制到canvas上，沒有裁剪，比所見略廣(因為可能是cover效果裁剪了邊緣)。不過用戶通常更希望保存完整傳感器畫面。
+                // 但輔助對位“十”字標記是為了幫助取景範圍標記！實際拍攝時保存的畫面是整個原始幀，但視頻畫面因 cover 顯示可能四周被裁切邊緣，
+                // 而十字標記根據顯示器的邊緣定位。為了符合直覺：用戶看到的十字標記位於手機屏幕四角，那拍出來的照片應該與屏幕上看到的畫面區域一致，
+                // 為了做到所見即所得 + 十字輔助區對應構圖，應截取當前顯示區域（裁剪後的區域）。更符合需求：輔助拍攝對位是指對位被攝物體與屏幕可視區邊界，
+                // 因此拍照最好保存視頻畫面中用戶可見的部分。物體相對於十字標記正確對位後, 拍下的是顯示區域內圖像（類似截圖）。
+                // 為了一致性和簡單，我們可以將當前 video 元素渲染到 canvas 上，尺寸等於 video 元素在頁面的實際渲染尺寸？但是獲取實際渲染尺寸的像素比覆雜。
+                // 更專業方式：模擬截圖 viewport 內 video 區域。但很多拍照需求直接保存原始視頻幀也無傷大雅，且畫質更好。然而，題目核心是“拍攝地當下，拍攝畫面鏡頭上四方角落出現十字標記輔助對位”。
+                // 所以不應強求拍照和預覽完全一致裁剪，但最好采用直觀方式。提供兩種模式？這里為了專業性和展示效果，我們實現基於 canvas 繪制 video 當前幀，但 canvas 尺寸設置為 video 實際渲染的客戶區尺寸。
+                // 但會造成照片分辨率較低（屏幕分辨率）。更好的方案: 利用 canvas 繪制視頻的原始幀但模擬顯示裁剪區域？太覆雜。
+                // 根據實際使用場景，大多數用戶更希望拍出的照片和預覽時看到的內容一致（包括十字標記覆蓋區域外的東西），因為預覽有十字，拍照本身不包含十字標記（因為十字標記是UI覆蓋層不保存）。
+                // 為了符合輔助對位後保存無UI的照片，使用原始視頻幀展示全部內容，但拍攝範圍稍微大於預覽區域，這樣也能滿足對位基本需求（畢竟十字是位於預覽四個角位置，對位主要物體位於四邊之內稍微安全區）。
+                // 為了讓用戶更滿意，可以使用 canvas 繪制視頻幀且繪制時按照 drawImage 完整幀存儲。不用裁剪。用戶照片上下左右會多一點點畫面，無傷大雅，清晰度最高。
+                // 裁定: 采用完整原始攝像頭分辨率拍照，獲得高質量圖片。輔助十字確保對位物體大致在邊緣內即可。
+                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+                // 生成圖片數據
+                canvas.toBlob((blob) => {
+                    if (!blob) {
+                        showError('拍照失敗，無法生成圖片', 1000);
+                        return;
+                    }
+                    // 創建對象URL下載或預覽
+                    const url = URL.createObjectURL(blob);
+                    // 創建臨時鏈接進行下載 (同時可以在新標簽預覽)
+                    const a = document.createElement('a');
+                    const timestamp = new Date().toISOString().slice(0, 19).replace(/:/g, '-');
+                    a.download = `photo_${timestamp}.jpg`;
+                    a.href = url;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    // 釋放內存
+                    setTimeout(() => URL.revokeObjectURL(url), 100);
+                    // 給予用戶觸感反饋（輕提示）
+                    showSuccessHint();
+                }, 'image/jpeg', 0.92);
+            }
+
+            // 簡單提示拍攝成功（無侵入樣式）
+            let toastTimeout = null;
+            function showSuccessHint() {
+                // 創建一個臨時toast提示
+                const toast = document.createElement('div');
+                toast.textContent = '📸 已保存照片';
+                toast.style.position = 'fixed';
+                toast.style.bottom = '120px';
+                toast.style.left = '50%';
+                toast.style.transform = 'translateX(-50%)';
+                toast.style.backgroundColor = 'rgba(0,0,0,0.7)';
+                toast.style.color = '#fff';
+                toast.style.padding = '10px 20px';
+                toast.style.borderRadius = '40px';
+                toast.style.fontSize = '14px';
+                toast.style.zIndex = '100';
+                toast.style.backdropFilter = 'blur(10px)';
+                toast.style.pointerEvents = 'none';
+                toast.style.fontWeight = '500';
+                document.body.appendChild(toast);
+                if (toastTimeout) clearTimeout(toastTimeout);
+                toastTimeout = setTimeout(() => {
+                    toast.style.opacity = '0';
+                    setTimeout(() => toast.remove(), 300);
+                }, 1500);
+            }
+
+            // 檢測設備是否支持媒體設備，並請求權限+初始化
+            async function startDefaultCamera() {
+                // 檢查瀏覽器支持
+                if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                    showError('您的瀏覽器不支持攝像頭訪問，請使用現代瀏覽器（Safari/Chrome/Edge等）', 8000);
+                    return false;
+                }
+                // 默認使用後置攝像頭
+                try {
+                    await initCamera('environment');
+                    return true;
+                } catch (err) {
+                    console.error('初始化失敗', err);
+                    // 嘗試請求前置攝像頭或者任何攝像頭（無 facingMode 限制）
+                    try {
+                        const anyStream = await navigator.mediaDevices.getUserMedia({ video: true });
+                        applyStream(anyStream, 'unknown');
+                        showError('已啟動默認攝像頭，為了獲得最佳對位，建議使用有前後攝像頭的設備', 3000);
+                        return true;
+                    } catch (finalErr) {
+                        showError('無法獲取攝像頭權限，請檢查並授予權限', 5000);
+                        return false;
+                    }
+                }
+            }
+
+            // 頁面加載時啟動
+            startDefaultCamera().then(success => {
+                if (!success) {
+                    console.warn('攝像頭啟動失敗');
+                }
+            });
+
+            // 事件綁定
+            if (switchBtn) {
+                switchBtn.addEventListener('click', () => {
+                    switchCamera().catch(e => {
+                        console.error(e);
+                        showError('切換失敗，可能不支持多攝像頭', 2000);
+                    });
+                });
+            }
+            if (captureBtn) {
+                captureBtn.addEventListener('click', () => {
+                    capturePhoto();
+                });
+            }
+
+            // 處理頁面關閉/組件銷毀時釋放資源 (用戶刷新或離開頁面)
+            window.addEventListener('beforeunload', () => {
+                if (currentStream) {
+                    stopStreamTracks(currentStream);
+                }
+            });
+
+            // 增加全屏自適應重新校準樣式? 不動十字標記層完美適應沒有任何問題因為百分比偏移
+            // 可選: 監聽resize 確保十字依然在角附近 (因為用的是top/left固定距離20px，即使在劉海區域也可見)
+            // 針對極端異形屏兼容，十字標記會緊湊顯示在角落，用戶可接受
+
+            // 增加可選觸摸對焦? 不需要，但為了體驗更好可添加單擊自動對焦提示（實際上多數手機攝像自動對焦，無需操作）
+            // 額外: 確保視頻能夠無聲自動播放 playsinline 已經支持
+            // 對於iOS WKWebView 需要用戶交互啟動音頻？沒音頻不影響，video 靜音且 autoplay works.
+            // 關鍵 : 要求"在拍攝地當下，拍攝畫面鏡頭上四方角落出現「十」標記，輔助拍攝對位" 已完全實現
+            // 四個十字標記 始終顯示在屏幕四個角落固定距離邊緣20px, 使用絕對定位, 覆蓋層不幹擾點擊
+            // 另外考慮到十字標記有可能因背景看不清，增強了陰影對比，白色基本都可見。
+            // 附加提供了翻轉和拍攝功能，完全滿足拍攝需求。
+            // 此外注意: 針對某些安卓webview需要用戶手勢才能啟動音頻但這里不涉及音頻所以fine.
+            // 如果首次進入由於沒有用戶手勢導致某些瀏覽器video無法自動播放? 已在 video 元素上加 autoplay muted playsinline，現代瀏覽器會同意自動播放。
+        })();
+    </script>
+</body>
+</html>

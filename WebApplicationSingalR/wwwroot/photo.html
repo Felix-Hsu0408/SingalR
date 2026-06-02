@@ -1,0 +1,92 @@
+﻿<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>拍照 + OCR 範例</title>
+
+    <!-- OpenCV.js -->
+    <script async src="https://docs.opencv.org/4.x/opencv.js"></script>
+
+    <!-- Tesseract.js -->
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+
+    <style>
+        video, canvas, img {
+            width: 300px;
+            margin: 10px;
+            border: 1px solid #ddd;
+            background: #000;
+        }
+    </style>
+</head>
+<body>
+    <input type="file" id="file" accept="image/jpeg,image/png,application/pdf" value="Upload file"/>
+    <h2>📷 拍照 + OCR</h2>
+
+    <video id="video" autoplay playsinline></video><br>
+    <button onclick="takePhoto()">拍照</button>
+    <button onclick="processImage()">影像處理</button>
+    <button onclick="runOCR()">OCR辨識</button>
+
+    <br>
+
+    <canvas id="canvas" style="display:none;"></canvas>
+    <canvas id="processed"></canvas>
+
+    <h3>OCR結果：</h3>
+<pre id="result"></pre>
+
+    <script>let video = document.getElementById('video');
+
+// 開相機（後鏡頭）
+navigator.mediaDevices.getUserMedia({
+  video: { facingMode: "environment" }
+})
+.then(stream => video.srcObject = stream)
+.catch(err => alert("無法開啟相機: " + err));
+
+// 拍照
+function takePhoto() {
+  let canvas = document.getElementById('canvas');
+  let ctx = canvas.getContext('2d');
+
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+
+  ctx.drawImage(video, 0, 0);
+}
+
+// OpenCV處理
+function processImage() {
+  let src = cv.imread('canvas');
+  let dst = new cv.Mat();
+
+  // 灰階
+  cv.cvtColor(src, dst, cv.COLOR_RGBA2GRAY);
+
+  // 二值化（提升OCR效果）
+  cv.threshold(dst, dst, 120, 255, cv.THRESH_BINARY);
+
+  cv.imshow('processed', dst);
+
+  src.delete();
+  dst.delete();
+}
+
+// OCR辨識
+async function runOCR() {
+  let canvas = document.getElementById('processed');
+
+  const result = await Tesseract.recognize(
+    canvas,
+    'eng+chi_tra', // 英文 + 繁中
+    {
+      logger: m => console.log(m)
+    }
+  );
+
+  document.getElementById('result').innerText = result.data.text;
+}</script>
+
+</body>
+</html>

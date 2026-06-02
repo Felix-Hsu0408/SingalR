@@ -1,0 +1,400 @@
+﻿<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8" />
+    <title>拍照 + 十字偵測（計數版）</title>
+
+    <script async src="https://docs.opencv.org/4.x/opencv.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+
+    <style>
+        body {
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans TC";
+            padding: 12px;
+        }
+
+        .row {
+            display: flex;
+            gap: 12px;
+            align-items: flex-start;
+            flex-wrap: wrap;
+        }
+
+        video, canvas {
+            background: #000;
+            border: 1px solid #ddd;
+            width: 320px;
+            height: auto;
+            max-width: 100%;
+        }
+
+        #overlay {
+            position: absolute;
+            left: 0;
+            top: 0;
+            pointer-events: none;
+        }
+
+        .controls {
+            margin-top: 8px;
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            align-items: center;
+        }
+
+        .status {
+            margin-top: 8px;
+            color: #a33;
+            min-height: 20px;
+        }
+
+        #container {
+            position: relative;
+            width: 320px;
+        }
+
+        .small {
+            font-size: 0.9rem;
+        }
+
+        .countdown {
+            font-weight: 700;
+            color: #2a7;
+            margin-left: 8px;
+        }
+
+        #crossInfo {
+            margin-top: 6px;
+            font-weight: 600;
+        }
+    </style>
+</head>
+<body>
+    <h2>拍照 + 十字偵測（計數版）</h2>
+
+    <div class="row">
+        <div id="container">
+            <video id="video" autoplay playsinline muted></video>
+            <canvas id="overlay" width="320" height="240"></canvas>
+        </div>
+
+        <div style="max-width:420px">
+            <div class="controls">
+                <button id="startBtn">啟動相機</button>
+                <button id="stopBtn" disabled>停止</button>
+                <button id="takeBtn" disabled>拍照</button>
+                <label class="small"><input type="checkbox" id="autoCapture" /> 自動拍照</label>
+                <span id="countdown" class="countdown"></span>
+                <div id="config" class="small">
+                    <label>偵測頻率(ms): <input id="interval" type="number" value="150" style="width:70px" /></label>
+                    <label>連續幀數: <input id="consec" type="number" value="5" style="width:60px" /></label>
+                    <label>最小線長(px): <input id="minLen" type="number" value="60" style="width:70px" /></label>
+                </div>
+            </div>
+
+            <div class="status" id="status">請按「啟動相機」。</div>
+            <div id="crossInfo">已偵測到十字數量：<span id="crossCount">0</span></div>
+
+            <h3>拍攝結果（預覽）</h3>
+            <canvas id="photoPreview" width="320" height="240"></canvas>
+
+            <h3>OCR結果（選填）</h3>
+            <pre id="ocrResult"></pre>
+        </div>
+    </div>
+
+    <canvas id="detectCanvas" style="display:none;"></canvas>
+
+    <script>
+        (function () {
+            const video = document.getElementById('video');
+            const overlay = document.getElementById('overlay');
+            const overlayCtx = overlay.getContext('2d');
+            const detectCanvas = document.getElementById('detectCanvas');
+            const photoPreview = document.getElementById('photoPreview');
+            const startBtn = document.getElementById('startBtn');
+            const stopBtn = document.getElementById('stopBtn');
+            const takeBtn = document.getElementById('takeBtn');
+            const autoChk = document.getElementById('autoCapture');
+            const statusEl = document.getElementById('status');
+            const countdownEl = document.getElementById('countdown');
+            const crossCountEl = document.getElementById('crossCount');
+
+            const intervalInput = document.getElementById('interval');
+            const consecInput = document.getElementById('consec');
+            const minLenInput = document.getElementById('minLen');
+
+            let stream = null;
+            let detectTimer = null;
+            let opencvReady = false;
+            let consecutive = 0;
+            let countdownTimer = null;
+            let countdownValue = 0;
+            let detectWidth = 320;
+            let detectHeight = 240;
+
+            function setStatus(msg, ok = false) {
+                statusEl.textContent = msg;
+                statusEl.style.color = ok ? '#2a7' : '#a33';
+            }
+
+            function waitForOpenCv() {
+                return new Promise(resolve => {
+                    if (typeof cv !== 'undefined' && cv && cv.ready) { opencvReady = true; resolve(); return; }
+                    document.addEventListener('opencvready', () => { opencvReady = true; resolve(); }, { once: true });
+                    const poll = setInterval(() => {
+                        if (typeof cv !== 'undefined' && cv && cv.ready) { clearInterval(poll); opencvReady = true; resolve(); }
+                    }, 200);
+                });
+            }
+
+            function ensureSecureContext() {
+                if (!window.isSecureContext && location.hostname !== 'localhost') {
+                    setStatus('須在 HTTPS 或 localhost 下啟用相機。', false);
+                    return false;
+                }
+                return true;
+            }
+
+            async function startCamera() {
+                if (!ensureSecureContext()) return;
+                if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                    setStatus('此裝置/瀏覽器不支援相機。', false); return;
+                }
+                try {
+                    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+                    video.srcObject = stream;
+
+                    startBtn.disabled = true;
+                    stopBtn.disabled = false;
+                    takeBtn.disabled = true;
+                    setStatus('相機啟動中，等待 OpenCV...', true);
+
+                    await new Promise(r => video.onloadedmetadata = r);
+
+                    detectWidth = 320; detectHeight = Math.round(video.videoHeight * (320 / video.videoWidth) || 240);
+
+                    overlay.width = video.videoWidth || 320;
+                    overlay.height = video.videoHeight || 240;
+                    detectCanvas.width = detectWidth; detectCanvas.height = detectHeight;
+                    photoPreview.width = video.videoWidth || 320;
+                    photoPreview.height = video.videoHeight || 240;
+
+                    await waitForOpenCv();
+                    setStatus('OpenCV 就緒，開始偵測', true);
+                    startDetectionLoop();
+                } catch (err) {
+                    console.error(err);
+                    setStatus('啟動相機失敗: ' + (err.message || err.name), false);
+                }
+            }
+
+            function stopCamera() {
+                stopDetectionLoop();
+                if (stream) {
+                    stream.getTracks().forEach(t => t.stop());
+                    stream = null;
+                }
+                video.srcObject = null;
+                startBtn.disabled = false;
+                stopBtn.disabled = true;
+                takeBtn.disabled = true;
+                setStatus('相機已停止。', true);
+                crossCountEl.textContent = '0';
+                overlayCtx.clearRect(0, 0, overlay.width, overlay.height);
+            }
+
+            function takePhoto() {
+                const w = photoPreview.width;
+                const h = photoPreview.height;
+                const ctx = photoPreview.getContext('2d');
+                ctx.drawImage(video, 0, 0, w, h);
+                setStatus('拍照完成。', true);
+            }
+
+            async function runOCR(canvas) {
+                setStatus('OCR辨識中...', true);
+                try {
+                    const result = await Tesseract.recognize(canvas, 'eng+chi_tra', { logger: m => console.log(m) });
+                    document.getElementById('ocrResult').innerText = result.data.text || '(無)';
+                    setStatus('OCR完成', true);
+                } catch (e) {
+                    console.error(e);
+                    setStatus('OCR失敗: ' + (e.message || e.name), false);
+                }
+            }
+
+            function startDetectionLoop() {
+                if (detectTimer) return;
+                const ms = Math.max(50, parseInt(intervalInput.value || '150', 10));
+                detectTimer = setInterval(detectFrame, ms);
+                consecutive = 0;
+                countdownEl.textContent = '';
+                setStatus('偵測啟動中...', true);
+            }
+            function stopDetectionLoop() {
+                if (detectTimer) clearInterval(detectTimer);
+                detectTimer = null;
+                consecutive = 0;
+                stopCountdown();
+            }
+
+            function stopCountdown() {
+                if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; countdownEl.textContent = ''; }
+            }
+
+            function detectFrame() {
+                try {
+                    if (!opencvReady) return;
+                    const minLen = Math.max(20, parseInt(minLenInput.value || '60', 10));
+                    const consecNeeded = Math.max(1, parseInt(consecInput.value || '5', 10));
+
+                    const dctx = detectCanvas.getContext('2d');
+                    dctx.drawImage(video, 0, 0, detectWidth, detectHeight);
+
+                    let src = cv.imread(detectCanvas);
+                    let gray = new cv.Mat();
+                    let edges = new cv.Mat();
+                    cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+                    cv.GaussianBlur(gray, gray, new cv.Size(5, 5), 0);
+                    cv.Canny(gray, edges, 50, 150);
+
+                    let lines = new cv.Mat();
+                    cv.HoughLinesP(edges, lines, 1, Math.PI / 180, 40, minLen, 10);
+
+                    const foundInfo = analyzeLinesAndDrawAll(lines, detectWidth, detectHeight, overlayCtx);
+
+                    src.delete(); gray.delete(); edges.delete(); lines.delete();
+
+                    // 更新畫面顯示的十字總數
+                    crossCountEl.textContent = foundInfo.count;
+
+                    if (foundInfo.count > 0) {
+                        consecutive++;
+                        setStatus('偵測到十字：' + foundInfo.count + ' 個 (' + consecutive + '/' + consecNeeded + ')', true);
+                        if (consecutive >= consecNeeded) {
+                            takeBtn.disabled = false;
+                            if (autoChk.checked && !countdownTimer) startAutoCountdown();
+                        }
+                    } else {
+                        consecutive = 0;
+                        takeBtn.disabled = true;
+                        stopCountdown();
+                        setStatus('未偵測到十字，請將十字放置於畫面中心。', false);
+                        overlayCtx.clearRect(0, 0, overlay.width, overlay.height);
+                    }
+                } catch (err) {
+                    console.error('detectFrame error:', err);
+                }
+            }
+
+            // 分析所有交會，並在 overlay 畫出線與交點，回傳 count 與列表
+            function analyzeLinesAndDrawAll(linesMat, w, h, ctx) {
+                ctx.clearRect(0, 0, overlay.width, overlay.height);
+                ctx.save();
+                ctx.scale(overlay.width / detectWidth, overlay.height / detectHeight);
+                ctx.lineWidth = 2;
+
+                if (!linesMat || linesMat.rows === 0) {
+                    ctx.restore();
+                    return { count: 0, points: [] };
+                }
+
+                const horizontals = [], verticals = [];
+                const ANGLE_TOL = 12;
+
+                for (let i = 0; i < linesMat.rows; ++i) {
+                    const p = linesMat.intPtr(i, 0);
+                    const x1 = p[0], y1 = p[1], x2 = p[2], y2 = p[3];
+                    const dx = x2 - x1, dy = y2 - y1;
+                    const len = Math.hypot(dx, dy);
+                    if (len < 1) continue;
+                    const angle = Math.abs(Math.atan2(dy, dx) * 180 / Math.PI);
+                    if (angle <= ANGLE_TOL || Math.abs(angle - 180) <= ANGLE_TOL) {
+                        horizontals.push({ x1, y1, x2, y2, len, midX: (x1 + x2) / 2, midY: (y1 + y2) / 2 });
+                    } else if (Math.abs(angle - 90) <= ANGLE_TOL) {
+                        verticals.push({ x1, y1, x2, y2, len, midX: (x1 + x2) / 2, midY: (y1 + y2) / 2 });
+                    }
+                }
+
+                // draw faint all lines
+                ctx.globalAlpha = 0.35;
+                ctx.strokeStyle = '#00f';
+                for (const l of horizontals.concat(verticals)) {
+                    ctx.beginPath(); ctx.moveTo(l.x1, l.y1); ctx.lineTo(l.x2, l.y2); ctx.stroke();
+                }
+
+                // 找出所有水平+垂直的交會 (以 midpoints 近距離配對)
+                const intersections = [];
+                const centerTolerance = Math.max(w, h) * 0.18;
+
+                for (const hline of horizontals) {
+                    for (const vline of verticals) {
+                        const dx = Math.abs(hline.midX - vline.midX);
+                        const dy = Math.abs(hline.midY - vline.midY);
+                        if (dx <= centerTolerance && dy <= centerTolerance) {
+                            const ix = (hline.midX + vline.midX) / 2;
+                            const iy = (hline.midY + vline.midY) / 2;
+                            // 若交會點太接近已存在則跳過（簡單去重）
+                            const nearExisting = intersections.some(pt => Math.hypot(pt.x - ix, pt.y - iy) < Math.max(w, h) * 0.06);
+                            if (!nearExisting) {
+                                intersections.push({ x: ix, y: iy, hline, vline });
+                            }
+                        }
+                    }
+                }
+
+                // 可選：只保留位於畫面中心附近的交會，或保留全部
+                // this example keeps all intersections found within tolerance
+
+                // draw matched pairs and intersection markers
+                ctx.globalAlpha = 1.0;
+                let idx = 1;
+                for (const pt of intersections) {
+                    // highlight lines
+                    ctx.strokeStyle = '#0f0';
+                    ctx.beginPath(); ctx.moveTo(pt.hline.x1, pt.hline.y1); ctx.lineTo(pt.hline.x2, pt.hline.y2); ctx.stroke();
+                    ctx.beginPath(); ctx.moveTo(pt.vline.x1, pt.vline.y1); ctx.lineTo(pt.vline.x2, pt.vline.y2); ctx.stroke();
+
+                    // intersection marker
+                    ctx.fillStyle = 'yellow';
+                    ctx.beginPath(); ctx.arc(pt.x, pt.y, 6, 0, Math.PI * 2); ctx.fill();
+
+                    // label with index
+                    ctx.fillStyle = '#000';
+                    ctx.font = '12px sans-serif';
+                    ctx.fillText(String(idx), pt.x + 8, pt.y - 6);
+                    idx++;
+                }
+
+                ctx.restore();
+                return { count: intersections.length, points: intersections };
+            }
+
+            function startAutoCountdown() {
+                countdownValue = 3;
+                countdownEl.textContent = '倒數 ' + countdownValue + 's';
+                countdownTimer = setInterval(() => {
+                    countdownValue--;
+                    if (countdownValue > 0) {
+                        countdownEl.textContent = '倒數 ' + countdownValue + 's';
+                    } else {
+                        clearInterval(countdownTimer);
+                        countdownTimer = null;
+                        countdownEl.textContent = '';
+                        if (!takeBtn.disabled) takePhoto();
+                    }
+                }, 1000);
+            }
+
+            startBtn.addEventListener('click', startCamera);
+            stopBtn.addEventListener('click', stopCamera);
+            takeBtn.addEventListener('click', takePhoto);
+            window.addEventListener('beforeunload', () => { stopCamera(); });
+            [intervalInput, consecInput, minLenInput].forEach(el => el.addEventListener('change', () => { consecutive = 0; }));
+
+        })();
+    </script>
+</body>
+</html>

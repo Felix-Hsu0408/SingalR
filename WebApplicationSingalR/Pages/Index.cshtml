@@ -1,0 +1,27 @@
+﻿@page
+@model WebApplicationSingalR.Pages.IndexModel
+@{
+    ViewData["Title"] = "SignalR Demo";
+}
+<div class="container mt-4">
+    <!-- 由伺服端注入的登入者 ID -->
+    <input type="hidden" id="userID" value="@Model.UserId" />
+
+    <div class="mb-2">
+        <input id="userInput" placeholder="姓名" class="form-control" />
+    </div>
+    <div class="mb-2">
+        <input id="messageInput" placeholder="訊息" class="form-control" />
+    </div>
+    <div class="mb-2">
+        <input id="target" placeholder="對象" class="form-control" />
+    </div>
+    <button id="sendBtn" class="btn btn-primary" onclick="send()">送出</button>
+
+    <ul id="messagesList" class="mt-3 list-unstyled"></ul>
+</div>
+
+@section Scripts {
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/7.0.5/signalr.min.js"></script>
+    <script src="~/js/ChartJS.js"></script>
+}
